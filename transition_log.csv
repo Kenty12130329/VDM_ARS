@@ -1,3 +1,49 @@
-log
-Run 1, Step 1: Executed borrow_book(mk_token("book_A"))
-Run 1, Step 2: Executed borrow_book(mk_token("book_B"))
+step,operation,result
+1,PowerOn(),Success
+2,RunSelfTest(),Success
+3,ConnectConcentrate(),Success
+4,RinseAndPrime(1116),Success
+5,Dead End,Dead End
+6,PowerOn(),Success
+7,RunSelfTest(),Success
+8,ConnectConcentrate(),Success
+9,Dead End,Dead End
+10,PowerOn(),Success
+11,RunSelfTest(),Success
+12,ConnectConcentrate(),Success
+13,RinseAndPrime(543),Success
+14,Dead End,Dead End
+15,PowerOn(),Success
+16,RunSelfTest(),Success
+17,ConnectConcentrate(),Success
+18,Dead End,Dead End
+19,PowerOn(),Success
+20,RunSelfTest(),Success
+21,ConnectConcentrate(),Success
+22,RinseAndPrime(552),Success
+23,Dead End,Dead End
+24,PowerOn(),Success
+25,RunSelfTest(),Success
+26,ConnectConcentrate(),Success
+27,Dead End,Dead End
+28,PowerOn(),Success
+29,RunSelfTest(),Success
+30,ConnectConcentrate(),Success
+31,Dead End,Dead End
+32,PowerOn(),Success
+33,RunSelfTest(),Success
+34,ConnectConcentrate(),Success
+35,Dead End,Dead End
+36,PowerOn(),Success
+37,RunSelfTest(),Success
+38,ConnectConcentrate(),Success
+39,Dead End,Dead End
+40,PowerOn(),Success
+41,RunSelfTest(),Success
+42,ConnectConcentrate(),Success
+43,Dead End,Dead End
+44,PowerOn(),Success
+45,RunSelfTest(),Success
+46,ConnectConcentrate(),Success
+47,Dead End,Dead End
+48,PowerOn(),Success

@@ -30,6 +30,23 @@ public class ArsVDMController implements VDMController, AutoCloseable {
             if (contentHasField(vdmPath, "current_session")) {
                 vars.add("current_session");
             }
+        } else if (detectedClass.toLowerCase().contains("hemodialysis")) {
+            // ABZ 2016 血液透析装置モデルの全状態変数
+            vars.add("phase");
+            vars.add("self_test_passed");
+            vars.add("concentrate_ready");
+            vars.add("tubing_rinsed");
+            vars.add("params_configured");
+            vars.add("patient_connected");
+            vars.add("params");
+            vars.add("sensors");
+            vars.add("actuators");
+            vars.add("registered_patients");
+            vars.add("current_patient");
+            vars.add("active_alarms");
+            vars.add("accumulated_uf");
+            vars.add("elapsed_time");
+            vars.add("reinfused_volume");
         } else {
             vars.add("starting");
             vars.add("student_login_status");
@@ -112,29 +129,48 @@ public class ArsVDMController implements VDMController, AutoCloseable {
                 int c = reader.read();
                 if (c == -1) break;
                 sb.append((char) c);
-                if (sb.toString().endsWith("> ") || sb.toString().endsWith(">")) {
+                if (endsWithPrompt(sb)) {
                     return;
                 }
             } else {
-                Thread.sleep(10);
+                Thread.sleep(2);
             }
         }
         throw new Exception("Timeout waiting for interpreter prompt. Output so far: " + sb.toString());
     }
+
+    /**
+     * 受信バッファ末尾がVDMJのプロンプト（"> " または "MainThread> "）に到達したか判定する。
+     */
+    private boolean endsWithPrompt(StringBuilder sb) {
+        int len = sb.length();
+        if (len >= 2 && sb.charAt(len - 2) == '>' && sb.charAt(len - 1) == ' ') {
+            // 先頭直後・改行直後・MainThread> のいずれかのプロンプトのみ一致とみなす
+            if (len == 2) return true;
+            char before = sb.charAt(len - 3);
+            if (before == '\n' || before == '\r') return true;
+            if (len >= 12 && sb.substring(len - 12).equals("MainThread> ")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 送信前に残存バッファを短い安定化待機（5ms）付きで確実に破棄する。
+     */
     private void clearBuffer() throws Exception {
         long lastCharTime = System.currentTimeMillis();
-        while (System.currentTimeMillis() - lastCharTime < 20) {
+        while (System.currentTimeMillis() - lastCharTime < 5) {
             if (reader.ready()) {
-                reader.read();
+                if (reader.read() == -1) break;
                 lastCharTime = System.currentTimeMillis();
             } else {
-                Thread.sleep(5);
+                Thread.sleep(1);
             }
         }
     }
     
     private String sendAndReceive(String cmd) throws Exception {
-        // 送信前に念のため残っているものをすべてクリア
+        // 送信前に残っている出力を即座にクリア
         clearBuffer();
         
         writer.write(cmd);
@@ -151,9 +187,13 @@ public class ArsVDMController implements VDMController, AutoCloseable {
                 if (c == -1) break;
                 sb.append((char) c);
                 lastReadTime = System.currentTimeMillis();
+                // プロンプト（"> " / "MainThread> "）を検知したら待機せず即座に終了
+                if (endsWithPrompt(sb)) {
+                    break;
+                }
             } else {
-                // 50ms 文字が届かなければ、出力完了判定を行う
-                if (System.currentTimeMillis() - lastReadTime > 50) {
+                // スペースなしの ">" で止まった場合のフォールバック（15ms無応答で確定）
+                if (sb.length() > 0 && System.currentTimeMillis() - lastReadTime > 15) {
                     String current = sb.toString().trim();
                     if (current.equals(">") || current.endsWith("\n>") || current.endsWith("MainThread>")) {
                         break;
@@ -164,8 +204,17 @@ public class ArsVDMController implements VDMController, AutoCloseable {
         }
         
         String output = sb.toString().trim();
-        if (output.endsWith(">")) {
+        boolean stoppedInDebugger = false;
+        if (output.endsWith("MainThread>")) {
+            stoppedInDebugger = true;
+            output = output.substring(0, output.length() - "MainThread>".length()).trim();
+        } else if (output.endsWith(">")) {
             output = output.substring(0, output.length() - 1).trim();
+        }
+
+        // Precondition失敗等でVDMJデバッガ(MainThread>)に入った場合は、'c'を送ってトップレベルプロンプト(>)へ復帰させる
+        if (stoppedInDebugger && !"c".equals(cmd)) {
+            sendAndReceive("c");
         }
         
         if (output.startsWith("=")) {
@@ -189,12 +238,13 @@ public class ArsVDMController implements VDMController, AutoCloseable {
     public boolean checkPrecondition(String cmd) throws Exception {
         // 実際に実行を試みる。事前条件を満たさない場合はErrorが発生する。
         String res = sendAndReceive("print test." + cmd);
-        // System.out.println("  [Debug Pre] cmd: " + cmd + ", res: " + res);
         
         String trimmedRes = res.trim();
         if (trimmedRes.startsWith("Runtime: Error") || trimmedRes.startsWith("Error ") || 
             trimmedRes.startsWith("Error:") || trimmedRes.startsWith("FATAL:") || 
-            trimmedRes.startsWith("syntax error")) {
+            trimmedRes.startsWith("syntax error") ||
+            trimmedRes.contains("Error 4055:") || trimmedRes.contains("Error 4071:") ||
+            trimmedRes.contains("Precondition failure") || trimmedRes.contains("Runtime: Error")) {
             return false;
         }
         

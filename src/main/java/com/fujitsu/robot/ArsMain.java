@@ -14,7 +14,7 @@ public class ArsMain {
         System.out.println("==========================================");
 
         if (args.length == 0) {
-            System.out.println("使用方法: java com.fujitsu.robot.ArsMain <vdmpp_file> [max_depth] [max_runs] [stagnant_threshold]");
+            System.out.println("使用方法: java com.fujitsu.robot.ArsMain <vdmpp_file> [max_depth] [max_runs] [stagnant_threshold] [timeout_sec]");
             System.out.println("デフォルトとして resources/book.vdmpp を使用します。");
             args = new String[] { "resources/book.vdmpp" };
         }
@@ -23,6 +23,7 @@ public class ArsMain {
         int maxDepth = 10;
         int maxRuns = 1000; // 不変条件違反を見つけるための十分な試行数
         int stagnantThreshold = 200; // 収束と判定する連続未更新ステップ数
+        int timeoutSec = 0; // 時間上限（秒）。0以下は無制限
 
         if (args.length > 1) {
             try {
@@ -48,10 +49,19 @@ public class ArsMain {
             }
         }
 
+        if (args.length > 4) {
+            try {
+                timeoutSec = Integer.parseInt(args[4]);
+            } catch (NumberFormatException e) {
+                System.err.println("[Warn] Ignoring unknown timeout argument: " + args[4]);
+            }
+        }
+
         System.out.println("[Config] VDM File: " + vdmPath);
         System.out.println("[Config] Max Depth: " + maxDepth);
         System.out.println("[Config] Max Runs: " + maxRuns);
         System.out.println("[Config] Stagnant Threshold: " + stagnantThreshold);
+        System.out.println("[Config] Timeout (sec): " + (timeoutSec > 0 ? timeoutSec : "Unlimited"));
 
         // ファイル存在チェック
         File f = new File(vdmPath);
@@ -68,6 +78,8 @@ public class ArsMain {
             transitionCsvPath = "resources/transition_convenipayment44_bug.csv";
         } else if (vdmPath.contains("ConveniPayment44")) {
             transitionCsvPath = "resources/transition_convenipayment44.csv";
+        } else if (vdmPath.toLowerCase().contains("hemodialysis")) {
+            transitionCsvPath = "resources/transition_hemodialysis.csv";
         }
 
         System.out.println("[Config] Transition CSV: " + transitionCsvPath);
@@ -80,7 +92,7 @@ public class ArsMain {
         }
 
         try (ArsExplorer explorer = new ArsExplorer(jarPath, vdmPath, transitionCsvPath)) {
-            explorer.explore(maxDepth, maxRuns, stagnantThreshold);
+            explorer.explore(maxDepth, maxRuns, stagnantThreshold, timeoutSec);
         } catch (Exception e) {
             System.err.println("[Fatal Error] Exploration aborted due to an unexpected error:");
             e.printStackTrace();

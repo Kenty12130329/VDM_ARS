@@ -1,11 +1,7 @@
-=== Random Search Exploration Statistics ===
-Exploration Time: 1621 ms
-Total Steps Executed: 3
-Max Depth Limit: 5
-Violation Detected: true
-Violation Details: Student has borrowed 2 books (Limit: 1). Student record: mk_student(1, true, mk_token("sato"), {mk_token("book_A"), mk_token("book_B")}, false)
-Convergence Reached: false
-Visited Unique Check Objects: 2
-Stagnant Step Threshold: 20
-Consecutive Stagnant Steps: 0
-=============================================
+=== 検証サマリ ===
+
+実行したファイル: resources/HemodialysisMachine_bug_A.vdmpp
+総遷移ステップ数: 48
+不変条件違反検出数: 0
+探索の深さ: 30
+探索時間: 30227 ms

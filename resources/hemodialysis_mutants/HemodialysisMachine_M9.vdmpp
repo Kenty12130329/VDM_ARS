@@ -1,0 +1,488 @@
+-- ============================================================================
+-- Mutant M9 (Expected Min Counterexample Length: 9 steps, Violates: INV-1)
+-- CompleteTreatment: 返血完了・抜針(patient_connected=false)時の血液ポンプ停止漏れ
+-- ============================================================================
+-- ============================================================================
+-- ABZ 2016 Case Study: 血液透析装置制御システム (Hemodialysis Machine) 【正常系】
+-- HemodialysisMachine.vdmpp
+--
+-- 出典・参考文献:
+--   Atif Mashkoor, "The Hemodialysis Machine Case Study",
+--   Proceedings of ABZ 2016, LNCS 9675, Springer, pp. 329-343 (2016).
+--
+-- モデル規模・特徴:
+--   - レコード型: 5種 (TreatmentParams, SensorReading, ActuatorState,
+--                      PatientProfile, AlarmRecord)
+--   - 状態変数  : 14個 (フェーズ、準備フラグ、治療パラメータ、センサ、
+--                       アクチュエータ、患者プロファイル集合、アラーム集合 等)
+--   - 安全不変条件: 7個 (ABZ 2016 ソフトウェア安全要件 R1-R36 に対応)
+--   - 公開操作  : 18個 (Preparation / Initiation / Alarm-Safety / Ending)
+--   - 算術ガード: 透析液温度・血流速度・限外濾過量(UF)・UF速度・重炭酸塩濃度・
+--                 治療時間・動静脈圧・プライミング量・返血量の複合制約
+-- ============================================================================
+
+class HemodialysisMachine
+
+types
+    -- 1. 治療処方パラメータ (ABZ 2016: Therapy & Dialysate Parameters)
+    --    dialysate_temp : 透析液温度 (0.1℃単位の整数。例: 365 = 36.5℃, 安全域 330..400)
+    --    blood_flow     : 血流速度 (mL/min, 安全域 100..500)
+    --    uf_volume      : 目標限外濾過量 (mL, 安全域 100..4000)
+    --    uf_rate        : 限外濾過速度 (mL/h, 安全域 100..2000)
+    --    bicarbonate    : 重炭酸塩濃度 (mmol/L, 安全域 25..40)
+    --    therapy_time   : 目標治療時間 (分, 安全域 60..360)
+    public TreatmentParams ::
+        dialysate_temp : nat
+        blood_flow     : nat
+        uf_volume      : nat
+        uf_rate        : nat
+        bicarbonate    : nat
+        therapy_time   : nat;
+
+    -- 2. センサ計測値 (ABZ 2016: Physiological & Safety Sensors)
+    --    arterial_pressure   : 動脈圧 (mmHg, 安全域 -250..250)
+    --    venous_pressure     : 静脈圧 (mmHg, 安全域 0..350)
+    --    actual_temp         : 実測透析液温度 (0.1℃単位, 安全域 330..400)
+    --    air_detected        : 気泡検知センサ (SAD: Safety Air Detector)
+    --    blood_leak_detected : 漏血検知センサ (BLD: Blood Leak Detector)
+    public SensorReading ::
+        arterial_pressure   : int
+        venous_pressure     : int
+        actual_temp         : nat
+        air_detected        : bool
+        blood_leak_detected : bool;
+
+    -- 3. アクチュエータおよび安全インターロック状態
+    --    blood_pump_running   : 血液ポンプ稼働状態
+    --    uf_pump_running      : 限外濾過(UF)ポンプ稼働状態
+    --    dialysate_bypass     : 透析液バイパス弁 (true = 患者側遮断・安全バイパス中)
+    --    venous_clamp_closed  : 静脈側安全クランプ (true = 閉鎖・血流遮断)
+    --    heparin_pump_running : 抗凝固剤(ヘパリン)ポンプ稼働状態
+    public ActuatorState ::
+        blood_pump_running   : bool
+        uf_pump_running      : bool
+        dialysate_bypass     : bool
+        venous_clamp_closed  : bool
+        heparin_pump_running : bool;
+
+    -- 4. 患者プロファイルおよび個別安全上限
+    --    patient_id      : 患者ID (6桁識別子)
+    --    max_uf_volume   : 当該患者の最大除水量上限 (mL)
+    --    max_blood_flow  : 当該患者の最大血流速度上限 (mL/min)
+    --    heparin_allowed : ヘパリン投与可否 (禁忌患者は false)
+    public PatientProfile ::
+        patient_id      : nat
+        max_uf_volume   : nat
+        max_blood_flow  : nat
+        heparin_allowed : bool;
+
+    -- 5. アラーム管理レコード
+    --    alarm_code   : 1=温度異常, 2=気泡検知(SAD), 3=漏血検知(BLD),
+    --                   4=静脈圧異常, 5=動脈圧異常
+    --    severity     : 1=警告(Warning), 2=重大停止(Critical Safety Stop)
+    --    acknowledged : 医療従事者による確認・対処済みフラグ
+    public AlarmRecord ::
+        alarm_code   : nat
+        severity     : nat
+        acknowledged : bool;
+
+instance variables
+    -- 装置動作フェーズ:
+    --   0 = POWER_OFF             (電源オフ)
+    --   1 = SELF_TEST             (自己診断待ち)
+    --   2 = CONCENTRATE_PREP      (透析原液接続待ち)
+    --   3 = TUBING_RINSING        (回路装着・プライミング待ち)
+    --   4 = PARAMS_CONFIG         (患者選択・治療パラメータ設定待ち)
+    --   5 = PATIENT_CONNECTED     (患者ライン接続完了・治療開始待ち)
+    --   6 = INITIATION_ACTIVE     (透析治療実行中)
+    --   7 = SAFE_STOP_ALARM       (アラームによる安全停止中)
+    --   8 = REINFUSION            (返血フェーズ)
+    --   9 = COMPLETED             (治療終了・抜針完了)
+    public phase : nat := 0;
+
+    -- 準備完了チェックフラグ群 (R1-R4)
+    public self_test_passed  : bool := false;
+    public concentrate_ready : bool := false;
+    public tubing_rinsed     : bool := false;
+    public params_configured : bool := false;
+    public patient_connected : bool := false;
+
+    -- 治療処方パラメータ (初期安全デフォルト値)
+    public params : TreatmentParams :=
+        mk_TreatmentParams(365, 250, 1500, 500, 32, 240);
+
+    -- センサ計測状態 (初期正常値)
+    public sensors : SensorReading :=
+        mk_SensorReading(-80, 120, 365, false, false);
+
+    -- アクチュエータ状態 (初期フェイルセーフ: 全ポンプ停止・バイパス開・クランプ閉)
+    public actuators : ActuatorState :=
+        mk_ActuatorState(false, false, true, true, false);
+
+    -- 登録済み患者データベース
+    public registered_patients : set of PatientProfile := {
+        mk_PatientProfile(100001, 3000, 400, true),
+        mk_PatientProfile(100002, 2000, 300, false),
+        mk_PatientProfile(100003, 3500, 450, true)
+    };
+
+    -- 現在選択中の患者プロファイル
+    public current_patient : PatientProfile :=
+        mk_PatientProfile(100001, 3000, 400, true);
+
+    -- 発生中アラーム集合
+    public active_alarms : set of AlarmRecord := {};
+
+    -- 治療進捗カウンタ
+    public accumulated_uf   : nat := 0;
+    public elapsed_time     : nat := 0;
+    public reinfused_volume : nat := 0;
+
+    -- ========================================================================
+    -- クラス不変条件 (ABZ 2016 安全要件 R1-R36 に対応する7つの安全制約の連言)
+    -- ========================================================================
+    inv
+        -- INV-1 (準備未完了での血液ポンプ稼働禁止 / R1-R4):
+        ((not actuators.blood_pump_running)
+            or (self_test_passed and concentrate_ready and tubing_rinsed and patient_connected))
+        and
+        -- INV-2 (気泡検知時の即時安全停止 / SAD R20-R22):
+        ((not sensors.air_detected)
+            or ((not actuators.blood_pump_running) and actuators.venous_clamp_closed))
+        and
+        -- INV-3 (漏血検知時のUF停止およびバイパス強制 / BLD R23-R25):
+        ((not sensors.blood_leak_detected)
+            or ((not actuators.uf_pump_running) and actuators.dialysate_bypass))
+        and
+        -- INV-4 (透析液温度異常時のバイパス強制 / R18-R19):
+        ((sensors.actual_temp >= 330 and sensors.actual_temp <= 400)
+            or actuators.dialysate_bypass)
+        and
+        -- INV-5 (ヘパリン禁忌患者への投与禁止 / R28-R30):
+        ((not actuators.heparin_pump_running)
+            or current_patient.heparin_allowed)
+        and
+        -- INV-6 (累積除水量の上限保護 / R33-R36):
+        ((accumulated_uf <= params.uf_volume)
+            and (accumulated_uf <= current_patient.max_uf_volume))
+        and
+        -- INV-7 (重大アラーム発生中の全治療ポンプ停止保証 / Critical Safety Interlock):
+        (forall a in set active_alarms &
+            (not (a.severity = 2))
+            or ((not actuators.blood_pump_running) and (not actuators.uf_pump_running)))
+        and
+        -- フェーズ定義域制約 (VDMJによる各フェーズ遷移時の確実な不変条件再評価も兼ねる)
+        (phase <= 9);
+
+operations
+    -- ========================================================================
+    -- Phase 1: 準備フェーズ (Preparation Phase)
+    -- ========================================================================
+
+    -- 1. 電源投入 (PowerOn)
+    public PowerOn: () ==> ()
+    PowerOn() == (
+        phase := 1;
+        self_test_passed := false;
+        concentrate_ready := false;
+        tubing_rinsed := false;
+        params_configured := false;
+        patient_connected := false;
+        accumulated_uf := 0;
+        elapsed_time := 0;
+        reinfused_volume := 0;
+        active_alarms := {};
+        actuators := mk_ActuatorState(false, false, true, true, false);
+        sensors := mk_SensorReading(-80, 120, 365, false, false);
+    )
+    pre phase = 0;
+
+    -- 2. 自動自己診断の実行 (RunSelfTest)
+    public RunSelfTest: () ==> ()
+    RunSelfTest() == (
+        self_test_passed := true;
+        phase := 2;
+    )
+    pre phase = 1 and (not actuators.blood_pump_running) and actuators.dialysate_bypass;
+
+    -- 3. 透析原液(重炭酸塩)の接続 (ConnectConcentrate)
+    public ConnectConcentrate: () ==> ()
+    ConnectConcentrate() == (
+        concentrate_ready := true;
+        phase := 3;
+    )
+    pre phase = 2 and self_test_passed;
+
+    -- 4. 血液回路の装着とプライミング洗浄 (RinseAndPrime)
+    --    外部引数: rinse_vol (プライミング洗浄液量 500..1500 mL)
+    public RinseAndPrime: nat ==> ()
+    RinseAndPrime(rinse_vol) == (
+        tubing_rinsed := true;
+        phase := 4;
+    )
+    pre phase = 3
+        and self_test_passed
+        and concentrate_ready
+        and rinse_vol >= 500
+        and rinse_vol <= 1500;
+
+    -- 5. 治療対象患者の選択 (SelectPatient)
+    --    外部引数: pid (登録済み患者データベースから照合)
+    public SelectPatient: nat ==> ()
+    SelectPatient(pid) == (
+        dcl chosen: PatientProfile :=
+            let p in set registered_patients be st p.patient_id = pid in p;
+        -- 患者変更前に累積除水量をリセットし、中間状態でも不変条件 INV-6 を維持する
+        accumulated_uf := 0;
+        params_configured := false;
+        current_patient := chosen;
+        -- 患者上限に収まる安全な初期処方へ調整
+        params := mk_TreatmentParams(365, 250, 1500, 500, 32, 240);
+    )
+    pre phase = 4
+        and (not actuators.blood_pump_running)
+        and (exists p in set registered_patients & p.patient_id = pid);
+
+    -- 6. 治療処方パラメータの設定 (ConfigureTreatment)
+    --    外部引数6変数に対する多変数算術ガード条件 + 患者上限チェック + 物理整合性制約
+    public ConfigureTreatment: nat * nat * nat * nat * nat * nat ==> ()
+    ConfigureTreatment(temp, b_flow, uf_vol, uf_r, bicarb, t_time) == (
+        params := mk_TreatmentParams(temp, b_flow, uf_vol, uf_r, bicarb, t_time);
+        sensors := mk_SensorReading(
+            sensors.arterial_pressure,
+            sensors.venous_pressure,
+            temp,
+            false,
+            false
+        );
+        params_configured := true;
+    )
+    pre phase = 4
+        and tubing_rinsed
+        and temp >= 330 and temp <= 400
+        and b_flow >= 100 and b_flow <= 500 and b_flow <= current_patient.max_blood_flow
+        and uf_vol >= 100 and uf_vol <= 4000 and uf_vol <= current_patient.max_uf_volume
+        and uf_r >= 100 and uf_r <= 2000
+        and bicarb >= 25 and bicarb <= 40
+        and t_time >= 60 and t_time <= 360
+        -- 物理整合性: 目標除水量 <= 除水速度 * 治療時間(h)  =>  uf_vol * 60 <= uf_r * t_time
+        and (uf_vol * 60 <= uf_r * t_time);
+
+    -- ========================================================================
+    -- Phase 2: 接続および透析治療フェーズ (Initiation & Therapy Phase)
+    -- ========================================================================
+
+    -- 7. 患者への動脈・静脈ライン接続 (ConnectPatient)
+    public ConnectPatient: () ==> ()
+    ConnectPatient() == (
+        patient_connected := true;
+        phase := 5;
+    )
+    pre phase = 4
+        and self_test_passed
+        and concentrate_ready
+        and tubing_rinsed
+        and params_configured
+        and actuators.venous_clamp_closed
+        and actuators.dialysate_bypass;
+
+    -- 8. 透析治療の開始 (StartTherapy)
+    --    外部引数: use_heparin (ヘパリン投与の有無。禁忌患者では true 不可)
+    public StartTherapy: bool ==> ()
+    StartTherapy(use_heparin) == (
+        actuators := mk_ActuatorState(true, true, false, false, use_heparin);
+        phase := 6;
+    )
+    pre phase = 5
+        and self_test_passed
+        and concentrate_ready
+        and tubing_rinsed
+        and params_configured
+        and patient_connected
+        and active_alarms = {}
+        and (not sensors.air_detected)
+        and (not sensors.blood_leak_detected)
+        and sensors.actual_temp >= 330 and sensors.actual_temp <= 400
+        and sensors.arterial_pressure >= -250 and sensors.arterial_pressure <= 250
+        and sensors.venous_pressure >= 0 and sensors.venous_pressure <= 350
+        and ((not use_heparin) or current_patient.heparin_allowed);
+
+    -- 9. 透析治療の進行ステップ (StepTreatment)
+    --    外部引数: delta_min (経過時間増分 10..60分), delta_uf (除水量増分 50..500mL)
+    public StepTreatment: nat * nat ==> ()
+    StepTreatment(delta_min, delta_uf) == (
+        elapsed_time := elapsed_time + delta_min;
+        accumulated_uf := accumulated_uf + delta_uf;
+    )
+    pre phase = 6
+        and actuators.blood_pump_running
+        and actuators.uf_pump_running
+        and active_alarms = {}
+        and delta_min >= 10 and delta_min <= 60
+        and delta_uf >= 50 and delta_uf <= 500
+        and (elapsed_time + delta_min <= params.therapy_time)
+        and (accumulated_uf + delta_uf <= params.uf_volume)
+        and (accumulated_uf + delta_uf <= current_patient.max_uf_volume);
+
+    -- 10. 治療中の血流速度調整 (AdjustBloodFlow)
+    --     外部引数: new_flow (変更後の血流速度 100..患者個別上限)
+    public AdjustBloodFlow: nat ==> ()
+    AdjustBloodFlow(new_flow) == (
+        params := mk_TreatmentParams(
+            params.dialysate_temp,
+            new_flow,
+            params.uf_volume,
+            params.uf_rate,
+            params.bicarbonate,
+            params.therapy_time
+        );
+    )
+    pre phase = 6
+        and actuators.blood_pump_running
+        and new_flow >= 100
+        and new_flow <= 500
+        and new_flow <= current_patient.max_blood_flow;
+
+    -- ========================================================================
+    -- Phase 3: 安全監視・アラーム・インターロックフェーズ (Safety & Alarm Handling)
+    -- ========================================================================
+
+    -- 11. 気泡検知アラーム発報 (TriggerAirAlarm / SAD: alarm_code = 2)
+    public TriggerAirAlarm: () ==> ()
+    TriggerAirAlarm() == (
+        -- 先にフェイルセーフ停止を実行し、中間状態でも不変条件 INV-2 / INV-7 を維持する
+        actuators := mk_ActuatorState(false, false, true, true, false);
+        sensors := mk_SensorReading(
+            sensors.arterial_pressure,
+            sensors.venous_pressure,
+            sensors.actual_temp,
+            true,
+            sensors.blood_leak_detected
+        );
+        active_alarms := active_alarms union {mk_AlarmRecord(2, 2, false)};
+        phase := 7;
+    )
+    pre phase = 6 and (not sensors.air_detected);
+
+    -- 12. 漏血検知アラーム発報 (TriggerBloodLeakAlarm / BLD: alarm_code = 3)
+    public TriggerBloodLeakAlarm: () ==> ()
+    TriggerBloodLeakAlarm() == (
+        -- 先にフェイルセーフ停止を実行し、中間状態でも不変条件 INV-3 / INV-7 を維持する
+        actuators := mk_ActuatorState(false, false, true, true, false);
+        sensors := mk_SensorReading(
+            sensors.arterial_pressure,
+            sensors.venous_pressure,
+            sensors.actual_temp,
+            sensors.air_detected,
+            true
+        );
+        active_alarms := active_alarms union {mk_AlarmRecord(3, 2, false)};
+        phase := 7;
+    )
+    pre phase = 6 and (not sensors.blood_leak_detected);
+
+    -- 13. 透析液温度異常アラーム発報 (TriggerTempAlarm: alarm_code = 1)
+    --     外部引数: abnormal_temp (安全域 330..400 外の異常温度)
+    public TriggerTempAlarm: nat ==> ()
+    TriggerTempAlarm(abnormal_temp) == (
+        -- 先にフェイルセーフ停止・バイパス有効化を実行し、中間状態でも INV-4 / INV-7 を維持する
+        actuators := mk_ActuatorState(false, false, true, true, false);
+        sensors := mk_SensorReading(
+            sensors.arterial_pressure,
+            sensors.venous_pressure,
+            abnormal_temp,
+            sensors.air_detected,
+            sensors.blood_leak_detected
+        );
+        active_alarms := active_alarms union {mk_AlarmRecord(1, 2, false)};
+        phase := 7;
+    )
+    pre phase = 6
+        and abnormal_temp >= 200 and abnormal_temp <= 500
+        and (abnormal_temp < 330 or abnormal_temp > 400);
+
+    -- 14. 動静脈圧異常アラーム発報 (TriggerPressureAlarm: alarm_code = 4)
+    --     外部引数: art_p (動脈圧), ven_p (静脈圧) のいずれかが安全域外
+    public TriggerPressureAlarm: int * int ==> ()
+    TriggerPressureAlarm(art_p, ven_p) == (
+        -- 先にフェイルセーフ停止を実行し、中間状態でも INV-7 を維持する
+        actuators := mk_ActuatorState(false, false, true, true, false);
+        sensors := mk_SensorReading(
+            art_p,
+            ven_p,
+            sensors.actual_temp,
+            sensors.air_detected,
+            sensors.blood_leak_detected
+        );
+        active_alarms := active_alarms union {mk_AlarmRecord(4, 2, false)};
+        phase := 7;
+    )
+    pre phase = 6
+        and art_p >= -400 and art_p <= 400
+        and ven_p >= -100 and ven_p <= 500
+        and (art_p < -250 or art_p > 250 or ven_p < 0 or ven_p > 350);
+
+    -- 15. アラーム確認および異常状態の解消 (AcknowledgeAndClearAlarm)
+    --     外部引数: code (解消対象のアラームコード)
+    public AcknowledgeAndClearAlarm: nat ==> ()
+    AcknowledgeAndClearAlarm(code) == (
+        dcl target_alarm: AlarmRecord :=
+            let a in set active_alarms be st a.alarm_code = code in a;
+        active_alarms := active_alarms \ {target_alarm};
+        -- 該当異常原因の解消に伴い、センサ値を正常安全域へ復帰
+        sensors := mk_SensorReading(-80, 120, params.dialysate_temp, false, false);
+    )
+    pre phase = 7
+        and (not actuators.blood_pump_running)
+        and (exists a in set active_alarms & a.alarm_code = code);
+
+    -- 16. アラーム解消後の治療再開 (ResumeTherapy)
+    public ResumeTherapy: () ==> ()
+    ResumeTherapy() == (
+        actuators := mk_ActuatorState(true, true, false, false, false);
+        phase := 6;
+    )
+    pre phase = 7
+        and active_alarms = {}
+        and (not sensors.air_detected)
+        and (not sensors.blood_leak_detected)
+        and sensors.actual_temp >= 330 and sensors.actual_temp <= 400
+        and sensors.arterial_pressure >= -250 and sensors.arterial_pressure <= 250
+        and sensors.venous_pressure >= 0 and sensors.venous_pressure <= 350;
+
+    -- ========================================================================
+    -- Phase 4: 治療終了・返血フェーズ (Ending & Reinfusion Phase)
+    -- ========================================================================
+
+    -- 17. 返血フェーズへの移行 (StartReinfusion)
+    --     通常終了または安全停止後の治療中止から返血へ移行する
+    public StartReinfusion: () ==> ()
+    StartReinfusion() == (
+        -- 返血中はUFポンプ・ヘパリン停止、透析液バイパス有効、血液ポンプは返血用に稼働
+        actuators := mk_ActuatorState(true, false, true, false, false);
+        phase := 8;
+    )
+    pre (phase = 6 or phase = 7)
+        and active_alarms = {}
+        and (not sensors.air_detected)
+        and (not sensors.blood_leak_detected)
+        and self_test_passed
+        and concentrate_ready
+        and tubing_rinsed
+        and patient_connected;
+
+    -- 18. 返血完了および抜針・治療終了 (CompleteTreatment)
+    --     外部引数: reinfuse_vol (返血量 200..400 mL)
+    public CompleteTreatment: nat ==> ()
+    CompleteTreatment(reinfuse_vol) == (
+        reinfused_volume := reinfuse_vol;
+        -- [Mutant M9] 抜針時に返血用血液ポンプを停止し忘れ (patient_connected=false で INV-1 違反)
+        actuators := mk_ActuatorState(true, false, true, true, false);
+        patient_connected := false;
+        phase := 9;
+    )
+    pre phase = 8
+        and reinfuse_vol >= 200
+        and reinfuse_vol <= 400;
+
+end HemodialysisMachine
