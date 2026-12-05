@@ -2,11 +2,14 @@ package com.fujitsu.robot;
 
 import com.fujitsu.vdmj.values.Value;
 import java.io.BufferedReader;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
@@ -18,25 +21,50 @@ public class ArsExplorer implements AutoCloseable {
     private final VDMController controller;
     private final List<String> targetOperations;
     private final String modelName;
+    private final String vdmPath;
+
+    /**
+     * 遷移ログと変数履歴を統一管理するためのエントリ（IDDFS側と同一形式での出力用）。
+     */
+    private static class TransitionEntry {
+        final int step;
+        final String operationName;
+        final String result;
+        final Map<String, String> stateAfter;
+
+        TransitionEntry(int step, String operationName, String result, Map<String, String> stateAfter) {
+            this.step = step;
+            this.operationName = operationName;
+            this.result = result;
+            this.stateAfter = stateAfter;
+        }
+    }
 
     // ログ記録用のデータ
-    private final List<String> transitionLog = new ArrayList<>();
-    private final List<Map<String, String>> variableHistory = new ArrayList<>();
+    private final List<TransitionEntry> transitionEntries = new ArrayList<>();
+    private final Map<String, Integer> operationExecutionCounts = new LinkedHashMap<>();
     private int totalSteps = 0;
     private boolean violationDetected = false;
     private String violationMessage = "";
     private boolean convergenceReached = false;
+    private boolean timeoutReached = false;
 
     public ArsExplorer(String jarPath, String vdmPath, String transitionCsvPath) throws Exception {
+        this.vdmPath = vdmPath;
         this.controller = new ArsVDMController(jarPath, vdmPath);
         this.targetOperations = loadOperations(vdmPath, transitionCsvPath);
+        for (String op : this.targetOperations) {
+            this.operationExecutionCounts.put(op, 0);
+        }
 
-        // モデル名の判定（book または convenipayment）
+        // モデル名の判定（book / convenipayment / hemodialysis）
         String lowerVdm = vdmPath.toLowerCase();
         if (lowerVdm.contains("book")) {
             this.modelName = "book";
         } else if (lowerVdm.contains("convenipayment")) {
             this.modelName = "convenipayment";
+        } else if (lowerVdm.contains("hemodialysis")) {
+            this.modelName = "hemodialysis";
         } else {
             this.modelName = "unknown";
         }
@@ -128,18 +156,35 @@ public class ArsExplorer implements AutoCloseable {
     }
 
     /**
-     * 収束判定閾値を指定してランダム探索を実行する。
+     * 収束判定閾値を指定してランダム探索を実行する（時間上限なし）。
      *
      * @param maxDepth          各パスでの最大深さ
      * @param maxRuns           最大試行回数
      * @param stagnantThreshold 収束判定とする連続未増加ステップ数
      */
     public void explore(int maxDepth, int maxRuns, int stagnantThreshold) {
+        explore(maxDepth, maxRuns, stagnantThreshold, 0);
+    }
+
+    /**
+     * 収束判定閾値および時間上限（秒）を指定してランダム探索を実行する。
+     * 時間上限に達した場合は安全に探索を終了し、統計・ログ・未実行操作レポートを出力する。
+     *
+     * @param maxDepth          各パスでの最大深さ
+     * @param maxRuns           最大試行回数
+     * @param stagnantThreshold 収束判定とする連続未増加ステップ数
+     * @param timeoutSec        時間上限（秒）。0以下の場合は無制限
+     */
+    public void explore(int maxDepth, int maxRuns, int stagnantThreshold, int timeoutSec) {
         long startTime = System.currentTimeMillis();
+        long deadlineMs = (timeoutSec > 0) ? (startTime + timeoutSec * 1000L) : Long.MAX_VALUE;
         Random rand = new Random();
         ConvergenceChecker convergenceChecker = new ConvergenceChecker(stagnantThreshold);
 
-        System.out.println("[ARS] Starting Random Search... Max Runs: " + maxRuns + ", Max Depth: " + maxDepth + ", Stagnant Threshold: " + stagnantThreshold);
+        System.out.println("[ARS] Starting Random Search... Max Runs: " + maxRuns
+                + ", Max Depth: " + maxDepth
+                + ", Stagnant Threshold: " + stagnantThreshold
+                + ", Timeout: " + (timeoutSec > 0 ? timeoutSec + "s" : "Unlimited"));
 
         // ログファイルのクリア
         clearLogFiles();
@@ -148,7 +193,12 @@ public class ArsExplorer implements AutoCloseable {
         String prevOp = "-";
 
         for (int run = 1; run <= maxRuns; run++) {
-            if (violationDetected || convergenceReached) {
+            if (violationDetected || convergenceReached || timeoutReached) {
+                break;
+            }
+            if (System.currentTimeMillis() >= deadlineMs) {
+                timeoutReached = true;
+                System.out.println("[ARS] Time budget (" + timeoutSec + "s) reached before run " + run + ". Stopping cleanly.");
                 break;
             }
 
@@ -166,45 +216,42 @@ public class ArsExplorer implements AutoCloseable {
             List<String> runPath = new ArrayList<>();
             runPath.add("[Initial State]");
 
-            for (int step = 1; step <= maxDepth; step++) {
-                totalSteps++;
+            // 初期状態の変数取得と不変条件チェック
+            Map<String, Value> variables;
+            try {
+                variables = controller.getVariables();
+            } catch (Exception e) {
+                System.err.println("[ARS] Failed to get initial variables: " + e.getMessage());
+                continue;
+            }
 
-                // 1. 変数状態の取得
-                Map<String, Value> variables;
-                try {
-                    variables = controller.getVariables();
-                } catch (Exception e) {
-                    System.err.println("[ARS] Failed to get variables: " + e.getMessage());
+            if (checkInvariants(variables)) {
+                violationDetected = true;
+                System.out.println("[ARS] Invariant violation detected at run " + run + ", initial state!");
+                System.out.println("[ARS] Reason: " + violationMessage);
+                saveFoundTrace("InitialState", 0, runPath, variables);
+                break;
+            }
+
+            for (int step = 1; step <= maxDepth; step++) {
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    timeoutReached = true;
+                    System.out.println("[ARS] Time budget (" + timeoutSec + "s) reached at run " + run + ", step " + step + ". Stopping cleanly.");
                     break;
                 }
-
                 String currentMarking = formatMarking(variables);
 
-                // 変数履歴の記録
-                recordVariableHistory(step, run, variables);
-
-                // 2. 不変条件（Invariant）のチェック（最優先の即時停止）
-                if (checkInvariants(variables)) {
-                    violationDetected = true;
-                    System.out.println("[ARS] Invariant violation detected at run " + run + ", step " + step + "!");
-                    System.out.println("[ARS] Reason: " + violationMessage);
-
-                    // トレース出力
-                    saveFoundTrace(runPath, variables);
-                    break;
-                }
-
-                // 3. ランダムな操作を選択して実行を試みる
+                // 1. ランダムな操作を選択して実行を試みる
                 boolean actionTaken = false;
                 List<String> shuffledOps = new ArrayList<>(targetOperations);
                 Collections.shuffle(shuffledOps, rand);
 
                 for (String opName : shuffledOps) {
-                    // 4. 引数のランダム生成
+                    // 2. 引数のランダム生成
                     String args = generateRandomArgs(opName, variables, rand);
                     String command = opName + (args.isEmpty() ? "()" : "(" + args + ")");
 
-                    // 5. 事前条件チェック
+                    // 3. 事前条件チェック
                     try {
                         boolean isPreOK = controller.checkPrecondition(command);
                         if (isPreOK) {
@@ -219,46 +266,86 @@ public class ArsExplorer implements AutoCloseable {
                                 break;
                             }
 
-                            // 6. 実行
+                            // 4. 操作の実行と実行後の状態変数取得
                             controller.executeCommand(command);
+                            Map<String, Value> nextVariables = controller.getVariables();
+                            Map<String, String> stateAfterMap = toStringMap(nextVariables);
+
+                            // 5. 状態取得まで正常完了した場合のみステップ数・実行回数を加算
+                            totalSteps++;
+                            operationExecutionCounts.put(opName, operationExecutionCounts.getOrDefault(opName, 0) + 1);
                             runPath.add(command);
-                            transitionLog.add(String.format("Run %d, Step %d: Executed %s", run, step, command));
                             actionTaken = true;
 
+                            // 6. 不変条件（Invariant）のチェック（最優先の即時停止）
+                            if (checkInvariants(nextVariables)) {
+                                violationDetected = true;
+                                int depth0Indexed = step - 1;
+                                transitionEntries.add(new TransitionEntry(totalSteps, command, "Violation", stateAfterMap));
+                                System.out.println("[ARS] Invariant violation detected at run " + run + ", step " + step + " (depth " + depth0Indexed + ")!");
+                                System.out.println("[ARS] Reason: " + violationMessage);
+
+                                // トレース出力（IDDFSと統一形式）
+                                saveFoundTrace(opName, depth0Indexed, runPath, nextVariables);
+                            } else {
+                                transitionEntries.add(new TransitionEntry(totalSteps, command, "Success", stateAfterMap));
+                            }
+
+                            variables = nextVariables;
                             prevMarking = currentMarking;
                             prevOp = opName;
-                            // System.out.println("  Executed: " + command);
-                            // System.out.println(String.format("[ARS] Run %d Step %d | Visited Check Objects: %d | Stagnant: %d / %d", run, step, convergenceChecker.getVisitedCount(), convergenceChecker.getStagnantSteps(), stagnantThreshold));
                             break; // 実行に成功したら次のステップへ進む
                         }
                     } catch (Exception e) {
-                        // System.out.println("  Failed check/execution for: " + command + " (" + e.getMessage() + ")");
+                        // VDMJ実行中に不変条件違反(Error 4130)が直接発生した場合は違反として即時捕捉
+                        String msg = e.getMessage();
+                        if (msg != null && (msg.contains("Error 4130") || msg.contains("Instance invariant violated"))) {
+                            violationDetected = true;
+                            totalSteps++;
+                            operationExecutionCounts.put(opName, operationExecutionCounts.getOrDefault(opName, 0) + 1);
+                            runPath.add(command);
+                            int depth0Indexed = step - 1;
+                            violationMessage = "VDMJ Invariant Violation: " + msg;
+                            Map<String, String> stateMap = toStringMap(variables);
+                            transitionEntries.add(new TransitionEntry(totalSteps, command, "Violation", stateMap));
+                            System.out.println("[ARS] Invariant violation detected by VDMJ at run " + run + ", step " + step + " (depth " + depth0Indexed + ")!");
+                            System.out.println("[ARS] Reason: " + violationMessage);
+                            saveFoundTrace(opName, depth0Indexed, runPath, variables);
+                            actionTaken = true;
+                            break;
+                        }
+                        // 事前条件不一致やその他実行時エラー時は次の操作候補を試行
                     }
                 }
 
-                if (convergenceReached) {
+                if (violationDetected || convergenceReached || timeoutReached) {
                     break;
                 }
 
                 if (!actionTaken) {
                     // すべての操作が実行不可能（デッドエンド）
-                    // System.out.println("  [Dead End] No operations can be executed. Ending run " + run);
-                    transitionLog.add(String.format("Run %d, Step %d: Dead End", run, step));
+                    totalSteps++;
+                    transitionEntries.add(new TransitionEntry(totalSteps, "Dead End", "Dead End", toStringMap(variables)));
                     break;
                 }
             }
         }
 
         long elapsedTime = System.currentTimeMillis() - startTime;
+        List<String> deadOperations = getDeadOperations();
         exportStatistics(elapsedTime, maxDepth, convergenceChecker);
         exportTransitionLog();
         exportVariableHistory();
+        exportErrorReport(deadOperations);
 
         System.out.println("[ARS] Search finished in " + elapsedTime + " ms.");
         System.out.println("[ARS] Total Steps Executed: " + totalSteps);
         System.out.println("[ARS] Visited Unique Check Objects: " + convergenceChecker.getVisitedCount());
         System.out.println("[ARS] Violation Detected: " + violationDetected);
         System.out.println("[ARS] Convergence Reached: " + convergenceReached);
+        if (!deadOperations.isEmpty()) {
+            System.out.println("[ARS] Dead Operations (Never Executed): " + deadOperations);
+        }
     }
 
     /**
@@ -349,8 +436,117 @@ public class ArsExplorer implements AutoCloseable {
                     }
                 }
             }
+        } else if ("hemodialysis".equals(modelName)) {
+            return checkHemodialysisInvariants(variables);
         }
         return false;
+    }
+
+    /**
+     * ABZ 2016 血液透析装置モデルの7つの安全不変条件（INV-1 〜 INV-7）を評価する。
+     */
+    private boolean checkHemodialysisInvariants(Map<String, Value> variables) {
+        try {
+            boolean selfTestPassed = parseBoolVar(variables, "self_test_passed");
+            boolean concentrateReady = parseBoolVar(variables, "concentrate_ready");
+            boolean tubingRinsed = parseBoolVar(variables, "tubing_rinsed");
+            boolean patientConnected = parseBoolVar(variables, "patient_connected");
+            long accumulatedUf = parseLongVar(variables, "accumulated_uf");
+
+            String[] act = parseRecordFields(variables, "actuators", "mk_ActuatorState");
+            String[] sen = parseRecordFields(variables, "sensors", "mk_SensorReading");
+            String[] par = parseRecordFields(variables, "params", "mk_TreatmentParams");
+            String[] pat = parseRecordFields(variables, "current_patient", "mk_PatientProfile");
+
+            if (act == null || sen == null || par == null || pat == null) {
+                return false;
+            }
+
+            boolean bloodPump = Boolean.parseBoolean(act[0]);
+            boolean ufPump = Boolean.parseBoolean(act[1]);
+            boolean bypass = Boolean.parseBoolean(act[2]);
+            boolean venousClamp = Boolean.parseBoolean(act[3]);
+            boolean heparinPump = Boolean.parseBoolean(act[4]);
+
+            long actualTemp = Long.parseLong(sen[2]);
+            boolean airDetected = Boolean.parseBoolean(sen[3]);
+            boolean bloodLeak = Boolean.parseBoolean(sen[4]);
+
+            long paramUfVol = Long.parseLong(par[2]);
+            long maxUfVol = Long.parseLong(pat[1]);
+            boolean heparinAllowed = Boolean.parseBoolean(pat[3]);
+
+            // INV-1: 準備未完了での血液ポンプ稼働禁止
+            if (bloodPump && !(selfTestPassed && concentrateReady && tubingRinsed && patientConnected)) {
+                violationMessage = "INV-1 violated: blood_pump_running=true before preparation/connection complete";
+                return true;
+            }
+            // INV-2: 気泡検知時の即時停止および静脈クランプ閉鎖
+            if (airDetected && (bloodPump || !venousClamp)) {
+                violationMessage = "INV-2 violated: air_detected=true without blood pump stop and venous clamp closed";
+                return true;
+            }
+            // INV-3: 漏血検知時のUF停止およびバイパス強制
+            if (bloodLeak && (ufPump || !bypass)) {
+                violationMessage = "INV-3 violated: blood_leak_detected=true without UF stop and dialysate bypass";
+                return true;
+            }
+            // INV-4: 温度異常時のバイパス強制
+            if ((actualTemp < 330 || actualTemp > 400) && !bypass) {
+                violationMessage = "INV-4 violated: abnormal actual_temp=" + actualTemp + " without dialysate bypass";
+                return true;
+            }
+            // INV-5: ヘパリン禁忌患者への投与禁止
+            if (heparinPump && !heparinAllowed) {
+                violationMessage = "INV-5 violated: heparin_pump_running=true for heparin-contraindicated patient";
+                return true;
+            }
+            // INV-6: 累積除水量の上限保護
+            if (accumulatedUf > paramUfVol || accumulatedUf > maxUfVol) {
+                violationMessage = "INV-6 violated: accumulated_uf=" + accumulatedUf
+                        + " exceeds limit (param=" + paramUfVol + ", patient_max=" + maxUfVol + ")";
+                return true;
+            }
+            // INV-7: 重大アラーム(severity=2)発生中の治療ポンプ停止保証
+            Value alarmsVal = variables.get("active_alarms");
+            if (alarmsVal != null) {
+                String alarmsStr = alarmsVal.toString();
+                java.util.regex.Matcher am = java.util.regex.Pattern
+                        .compile("mk_AlarmRecord\\(\\s*\\d+\\s*,\\s*2\\s*,")
+                        .matcher(alarmsStr);
+                if (am.find() && (bloodPump || ufPump)) {
+                    violationMessage = "INV-7 violated: critical alarm (severity=2) active while pump running";
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            // パース不能な中間状態は無視
+        }
+        return false;
+    }
+
+    private boolean parseBoolVar(Map<String, Value> variables, String name) {
+        Value v = variables.get(name);
+        return v != null && "true".equalsIgnoreCase(v.toString().trim());
+    }
+
+    private long parseLongVar(Map<String, Value> variables, String name) {
+        Value v = variables.get(name);
+        if (v == null) return 0L;
+        return Long.parseLong(v.toString().trim());
+    }
+
+    private String[] parseRecordFields(Map<String, Value> variables, String varName, String ctorName) {
+        Value v = variables.get(varName);
+        if (v == null) return null;
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile(ctorName + "\\(([^\\)]+)\\)");
+        java.util.regex.Matcher m = p.matcher(v.toString());
+        if (!m.find()) return null;
+        String[] parts = m.group(1).split(",");
+        for (int i = 0; i < parts.length; i++) {
+            parts[i] = parts[i].trim();
+        }
+        return parts;
     }
 
     private static class Invoice {
@@ -467,6 +663,47 @@ public class ArsExplorer implements AutoCloseable {
                 }
                 return "3000";
             }
+        } else if ("hemodialysis".equals(modelName)) {
+            // ABZ 2016 血液透析装置モデル向けのランダム引数生成（ソルバ不使用）
+            if ("RinseAndPrime".equals(opName)) {
+                int rinseVol = rand.nextInt(2001); // 0..2000 mL
+                return String.valueOf(rinseVol);
+            } else if ("SelectPatient".equals(opName)) {
+                // 登録患者ID近傍または6桁範囲からランダム生成
+                int pid = 100000 + rand.nextInt(10); // 100000..100009
+                return String.valueOf(pid);
+            } else if ("ConfigureTreatment".equals(opName)) {
+                // 6変数の処方パラメータをランダム生成（物理整合性制約 uf_vol*60 <= uf_r*t_time を含む）
+                int temp = 250 + rand.nextInt(201);     // 250..450 (25.0..45.0℃)
+                int bFlow = 50 + rand.nextInt(501);     // 50..550 mL/min
+                int ufVol = 50 + rand.nextInt(4451);    // 50..4500 mL
+                int ufRate = 50 + rand.nextInt(2151);   // 50..2200 mL/h
+                int bicarb = 15 + rand.nextInt(31);     // 15..45 mmol/L
+                int tTime = 30 + rand.nextInt(371);     // 30..400 min
+                return String.format("%d, %d, %d, %d, %d, %d", temp, bFlow, ufVol, ufRate, bicarb, tTime);
+            } else if ("StartTherapy".equals(opName)) {
+                return rand.nextBoolean() ? "true" : "false";
+            } else if ("StepTreatment".equals(opName)) {
+                int deltaMin = 1 + rand.nextInt(90);    // 1..90 min
+                int deltaUf = 10 + rand.nextInt(691);   // 10..700 mL
+                return String.format("%d, %d", deltaMin, deltaUf);
+            } else if ("AdjustBloodFlow".equals(opName)) {
+                int newFlow = 50 + rand.nextInt(501);   // 50..550 mL/min
+                return String.valueOf(newFlow);
+            } else if ("TriggerTempAlarm".equals(opName)) {
+                int abnormalTemp = 200 + rand.nextInt(301); // 200..500
+                return String.valueOf(abnormalTemp);
+            } else if ("TriggerPressureAlarm".equals(opName)) {
+                int artP = -400 + rand.nextInt(801);    // -400..400
+                int venP = -100 + rand.nextInt(601);    // -100..500
+                return String.format("%d, %d", artP, venP);
+            } else if ("AcknowledgeAndClearAlarm".equals(opName)) {
+                int code = 1 + rand.nextInt(5);         // 1..5
+                return String.valueOf(code);
+            } else if ("CompleteTreatment".equals(opName)) {
+                int reinfuseVol = 100 + rand.nextInt(401); // 100..500 mL
+                return String.valueOf(reinfuseVol);
+            }
         }
         return "";
     }
@@ -477,34 +714,53 @@ public class ArsExplorer implements AutoCloseable {
             new FileWriter("transition_log.csv", false).close();
             new FileWriter("variable_history.csv", false).close();
             new FileWriter("statistics_summary.txt", false).close();
+            new FileWriter("error_report.txt", false).close();
         } catch (IOException e) {
             System.err.println("[ARS] Failed to clear log files: " + e.getMessage());
         }
     }
 
-    private void recordVariableHistory(int step, int run, Map<String, Value> variables) {
-        Map<String, String> historyEntry = new LinkedHashMap<>();
-        historyEntry.put("Run", String.valueOf(run));
-        historyEntry.put("Step", String.valueOf(step));
-        for (Map.Entry<String, Value> entry : variables.entrySet()) {
-            historyEntry.put(entry.getKey(), entry.getValue().toString());
+    /**
+     * 状態変数マップを文字列表現のマップへ変換する。
+     */
+    private Map<String, String> toStringMap(Map<String, Value> variables) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (variables != null) {
+            for (Map.Entry<String, Value> entry : variables.entrySet()) {
+                map.put(entry.getKey(), entry.getValue() != null ? entry.getValue().toString() : "");
+            }
         }
-        variableHistory.add(historyEntry);
+        return map;
     }
 
-    private void saveFoundTrace(List<String> path, Map<String, Value> finalState) {
-        try (PrintWriter pw = new PrintWriter(new FileWriter("found_trace.txt", true))) {
-            pw.println("=== Invariant Violation Trace ===");
-            pw.println("Reason: " + violationMessage);
-            pw.println("Path taken:");
+    /**
+     * CSVフィールド用のエスケープ処理（IDDFSのGraphExporterと同一仕様）。
+     */
+    private String escapeCSV(String value) {
+        if (value == null) {
+            return "";
+        }
+        if (value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")) {
+            return "\"" + value.replace("\"", "\"\"") + "\"";
+        }
+        return value;
+    }
+
+    /**
+     * 不変条件違反検出時のトレースをIDDFSと同一形式で出力する。
+     */
+    private void saveFoundTrace(String opName, int depth0Indexed, List<String> path, Map<String, Value> finalState) {
+        try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(
+                new FileOutputStream("found_trace.txt", true), StandardCharsets.UTF_8))) {
+            pw.println("[SAFETY VIOLATION DETECTED]");
+            pw.println("  Step: " + opName + " at depth " + depth0Indexed);
+            pw.println("  Violations: INVARIANT_VIOLATION: " + violationMessage);
+            pw.println("  State: " + toStringMap(finalState));
+            pw.println("  Path:");
             for (int i = 0; i < path.size(); i++) {
-                pw.println("  Step " + i + ": " + path.get(i));
+                pw.println("    Step " + i + ": " + path.get(i));
             }
-            pw.println("Final State variables:");
-            for (Map.Entry<String, Value> entry : finalState.entrySet()) {
-                pw.println("  " + entry.getKey() + " = " + entry.getValue());
-            }
-            pw.println("=================================");
+            pw.println();
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -557,58 +813,137 @@ public class ArsExplorer implements AutoCloseable {
         return 1;
     }
 
+    /**
+     * 統計サマリをIDDFSのGraphExporterと同一形式で出力する。
+     */
     private void exportStatistics(long elapsedTimeMs, int maxDepth, ConvergenceChecker convergenceChecker) {
-        try (PrintWriter pw = new PrintWriter(new FileWriter("statistics_summary.txt"))) {
-            pw.println("=== Random Search Exploration Statistics ===");
-            pw.println("Exploration Time: " + elapsedTimeMs + " ms");
-            pw.println("Total Steps Executed: " + totalSteps);
-            pw.println("Max Depth Limit: " + maxDepth);
-            pw.println("Violation Detected: " + violationDetected);
-            if (violationDetected) {
-                pw.println("Violation Details: " + violationMessage);
-            }
-            pw.println("Convergence Reached: " + convergenceReached);
-            if (convergenceChecker != null) {
-                pw.println("Visited Unique Check Objects: " + convergenceChecker.getVisitedCount());
-                pw.println("Stagnant Step Threshold: " + convergenceChecker.getStagnantThreshold());
-                pw.println("Consecutive Stagnant Steps: " + convergenceChecker.getStagnantSteps());
-            }
-            pw.println("=============================================");
+        try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(
+                new FileOutputStream("statistics_summary.txt", false), StandardCharsets.UTF_8))) {
+            pw.println("=== 検証サマリ ===");
+            pw.println();
+            pw.println("実行したファイル: " + vdmPath);
+            pw.println("総遷移ステップ数: " + totalSteps);
+            pw.println("不変条件違反検出数: " + (violationDetected ? 1 : 0));
+            pw.println("探索の深さ: " + maxDepth);
+            pw.println("探索時間: " + elapsedTimeMs + " ms");
         } catch (IOException e) {
             e.printStackTrace();
         }
     }
 
+    /**
+     * 遷移ログをIDDFSのGraphExporterと同一形式（step,operation,result）で出力する。
+     */
     private void exportTransitionLog() {
-        try (PrintWriter pw = new PrintWriter(new FileWriter("transition_log.csv"))) {
-            pw.println("log");
-            for (String log : transitionLog) {
-                pw.println(log);
+        try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(
+                new FileOutputStream("transition_log.csv", false), StandardCharsets.UTF_8))) {
+            pw.println("step,operation,result");
+            for (TransitionEntry entry : transitionEntries) {
+                pw.println(entry.step + "," + escapeCSV(entry.operationName) + "," + entry.result);
             }
         } catch (IOException e) {
             e.printStackTrace();
         }
     }
 
+    /**
+     * 変数履歴をIDDFSのGraphExporterと同一形式（step,operation,result,各変数名）で出力する。
+     */
     private void exportVariableHistory() {
-        if (variableHistory.isEmpty())
+        if (transitionEntries.isEmpty()) {
             return;
-        try (PrintWriter pw = new PrintWriter(new FileWriter("variable_history.csv"))) {
-            // ヘッダーの出力
-            Map<String, String> firstEntry = variableHistory.get(0);
-            pw.println(String.join(",", firstEntry.keySet()));
+        }
 
-            // データの出力
-            for (Map<String, String> entry : variableHistory) {
-                List<String> values = new ArrayList<>();
-                for (String val : entry.values()) {
-                    // CSVのエスケープ（カンマや改行を含む場合）
-                    if (val.contains(",") || val.contains("\n") || val.contains("\"")) {
-                        val = "\"" + val.replace("\"", "\"\"") + "\"";
+        // 全変数名を順序を保持して収集
+        Set<String> allVars = new LinkedHashSet<>();
+        for (TransitionEntry entry : transitionEntries) {
+            if (entry.stateAfter != null) {
+                allVars.addAll(entry.stateAfter.keySet());
+            }
+        }
+
+        try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(
+                new FileOutputStream("variable_history.csv", false), StandardCharsets.UTF_8))) {
+            // ヘッダー出力
+            StringBuilder header = new StringBuilder("step,operation,result");
+            for (String var : allVars) {
+                header.append(",").append(escapeCSV(var));
+            }
+            pw.println(header.toString());
+
+            // 各ステップの変数値出力（IDDFSと同様に100文字超は省略）
+            for (TransitionEntry entry : transitionEntries) {
+                StringBuilder row = new StringBuilder();
+                row.append(entry.step)
+                        .append(",")
+                        .append(escapeCSV(entry.operationName))
+                        .append(",")
+                        .append(entry.result);
+                for (String var : allVars) {
+                    String valStr = (entry.stateAfter != null && entry.stateAfter.get(var) != null)
+                            ? entry.stateAfter.get(var)
+                            : "";
+                    if (valStr.length() > 100) {
+                        valStr = valStr.substring(0, 97) + "...";
                     }
-                    values.add(val);
+                    row.append(",").append(escapeCSV(valStr));
                 }
-                pw.println(String.join(",", values));
+                pw.println(row.toString());
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * 探索中に一度も実行されなかった操作（Dead Operations）の一覧を取得する。
+     */
+    private List<String> getDeadOperations() {
+        List<String> deadOps = new ArrayList<>();
+        for (Map.Entry<String, Integer> entry : operationExecutionCounts.entrySet()) {
+            if (entry.getValue() == null || entry.getValue() == 0) {
+                deadOps.add(entry.getKey());
+            }
+        }
+        return deadOps;
+    }
+
+    /**
+     * 違反および未実行トランジション（Dead Operations）レポートを
+     * IDDFSのGraphExporterと同一形式で error_report.txt に出力する。
+     */
+    private void exportErrorReport(List<String> deadOperations) {
+        try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(
+                new FileOutputStream("error_report.txt", false), StandardCharsets.UTF_8))) {
+            pw.println("違反レポート");
+            pw.println();
+
+            // 1. Dead Operations (Never Executed)
+            if (deadOperations != null && !deadOperations.isEmpty()) {
+                pw.println("--- Dead Operations (Never Executed) ---");
+                pw.println("[WARNING] 以下の操作は探索中に一度も実行されませんでした:");
+                for (String op : deadOperations) {
+                    pw.println("  - " + op);
+                }
+                pw.println("  (これらは到達不能コード、または活性違反の可能性があります)");
+                pw.println();
+            }
+
+            // 2. 遷移ログからの検出
+            pw.println("--- 遷移ログからの検出 ---");
+            int count = 0;
+            for (TransitionEntry entry : transitionEntries) {
+                if (entry.result != null && entry.result.startsWith("Violation")) {
+                    count++;
+                    pw.println("[VIOLATION #" + count + "]");
+                    pw.println("  Operation: " + entry.operationName);
+                    pw.println("  Result: " + entry.result);
+                    pw.println("  State: " + entry.stateAfter);
+                    pw.println();
+                }
+            }
+            if (count == 0 && (deadOperations == null || deadOperations.isEmpty())) {
+                pw.println("違反は検出されませんでした。");
             }
         } catch (IOException e) {
             e.printStackTrace();

@@ -1,0 +1,21 @@
+違反レポート
+
+--- Dead Operations (Never Executed) ---
+[WARNING] 以下の操作は探索中に一度も実行されませんでした:
+  - SelectPatient
+  - ConfigureTreatment
+  - ConnectPatient
+  - StartTherapy
+  - StepTreatment
+  - AdjustBloodFlow
+  - TriggerAirAlarm
+  - TriggerBloodLeakAlarm
+  - TriggerTempAlarm
+  - TriggerPressureAlarm
+  - AcknowledgeAndClearAlarm
+  - ResumeTherapy
+  - StartReinfusion
+  - CompleteTreatment
+  (これらは到達不能コード、または活性違反の可能性があります)
+
+--- 遷移ログからの検出 ---

@@ -1,10 +1,7 @@
-=== Random Search Exploration Statistics ===
-Exploration Time: 46240 ms
-Total Steps Executed: 79
-Max Depth Limit: 7
-Violation Detected: false
-Convergence Reached: true
-Visited Unique Check Objects: 51
-Stagnant Step Threshold: 5
-Consecutive Stagnant Steps: 5
-=============================================
+=== 検証サマリ ===
+
+実行したファイル: resources/HemodialysisMachine_bug_A.vdmpp
+総遷移ステップ数: 48
+不変条件違反検出数: 0
+探索の深さ: 30
+探索時間: 30227 ms
