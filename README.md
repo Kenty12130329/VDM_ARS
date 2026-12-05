@@ -2,7 +2,9 @@
 
 本ツールは、SMTソルバー（Z3など）を使用せず、VDMJ（VDM-PPインタプリタ）を直接制御してランダム探索を行うJavaプログラムです。
 モデルの不変条件（inv）違反を検出し、その再現トレースを出力する対照実験用ツールとして設計されています。
-
+以下の論文を参考にしています。
+タイトル: Automated Random Simulation Technique and Its Prototype Tool for Checking Abstract Collaborative Behavior of Multiple Systems Based on EPNAT
+https://alife-robotics.org/article/vol11issue2/11215.pdf
 ---
 
 ## 特徴
