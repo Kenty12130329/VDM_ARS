@@ -2,6 +2,7 @@
 
 --- Dead Operations (Never Executed) ---
 [WARNING] 以下の操作は探索中に一度も実行されませんでした:
+  - RinseAndPrime
   - SelectPatient
   - ConfigureTreatment
   - ConnectPatient

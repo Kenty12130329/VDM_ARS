@@ -1,7 +1,7 @@
 === 検証サマリ ===
 
-実行したファイル: resources/HemodialysisMachine_bug_A.vdmpp
-総遷移ステップ数: 48
+実行したファイル: resources/HemodialysisMachine.vdmpp
+総遷移ステップ数: 32
 不変条件違反検出数: 0
-探索の深さ: 30
-探索時間: 30227 ms
+探索の深さ: 10
+探索時間: 30765 ms

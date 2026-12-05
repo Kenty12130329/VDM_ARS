@@ -10,7 +10,7 @@ REM Clean only newly built class files
 del /Q bin\com\fujitsu\robot\Ars*.class >nul 2>&1
 
 echo Compiling Java Random Search...
-javac -d bin -cp "jar\vdmj-4.6.0.jar;src\main\java" -encoding UTF-8 src\main\java\com\fujitsu\robot\ArsExplorer.java src\main\java\com\fujitsu\robot\ArsMain.java src\main\java\com\fujitsu\robot\ArsVDMController.java src\main\java\com\fujitsu\robot\StringValue.java
+javac -d bin -cp "jar\vdmj-4.6.0.jar;src\main\java" -encoding UTF-8 src\main\java\com\fujitsu\robot\ArsExplorer.java src\main\java\com\fujitsu\robot\ArsMain.java src\main\java\com\fujitsu\robot\ArsVDMController.java src\main\java\com\fujitsu\robot\ArsWebServer.java src\main\java\com\fujitsu\robot\StringValue.java
 
 if %ERRORLEVEL% EQU 0 (
     echo Compilation Successful.

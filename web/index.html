@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VDM-PP Random Search</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-subtle: #f7f7f7;
+      --bg-hover: #efefef;
+      --fg: #111111;
+      --fg-muted: #555555;
+      --border: #cccccc;
+      --border-strong: #111111;
+      --font-sans: "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    header {
+      border-bottom: 2px solid var(--border-strong);
+      padding: 16px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .title-group p {
+      margin: 2px 0 0 0;
+      font-size: 12px;
+      color: var(--fg-muted);
+    }
+
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: var(--bg);
+      color: var(--fg);
+    }
+
+    .badge-inverted {
+      background: var(--fg);
+      color: var(--bg);
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: 420px 1fr;
+      min-height: calc(100vh - 74px);
+    }
+
+    @media (max-width: 960px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+      .pane-left {
+        border-right: none !important;
+        border-bottom: 1px solid var(--border-strong);
+      }
+    }
+
+    .pane-left {
+      border-right: 1px solid var(--border-strong);
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .pane-right {
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    section h2 {
+      margin: 0 0 10px 0;
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      border-bottom: 1px solid var(--border-strong);
+      padding-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    select, input[type="number"], input[type="text"], textarea {
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--fg);
+      padding: 6px 8px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      border-radius: 0;
+    }
+
+    select:focus, input:focus, textarea:focus {
+      outline: 2px solid var(--fg);
+      outline-offset: -1px;
+    }
+
+    .param-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 12px;
+    }
+
+    .param-hint {
+      font-size: 11px;
+      color: var(--fg-muted);
+      margin-top: 2px;
+    }
+
+    .button-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--fg);
+      padding: 8px 14px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: 0;
+    }
+
+    button.primary {
+      background: var(--fg);
+      color: var(--bg);
+      flex: 1;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: #333333;
+    }
+
+    button:hover:not(:disabled):not(.primary) {
+      background: var(--bg-hover);
+    }
+
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .btn-small {
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .editor-section {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 260px;
+    }
+
+    .editor-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+
+    .checkbox-inline {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 400;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .checkbox-inline input {
+      width: auto;
+      margin: 0;
+      accent-color: var(--fg);
+    }
+
+    #modelEditor {
+      flex: 1;
+      min-height: 280px;
+      resize: vertical;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre;
+      overflow: auto;
+      tab-size: 2;
+    }
+
+    /* サマリーテーブル */
+    table.summary-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    table.summary-table th,
+    table.summary-table td {
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      text-align: left;
+    }
+
+    table.summary-table th {
+      background: var(--bg-subtle);
+      width: 34%;
+      font-weight: 600;
+    }
+
+    table.summary-table td {
+      font-family: var(--font-mono);
+    }
+
+    /* タブ */
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border-strong);
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      border: 1px solid transparent;
+      border-bottom: none;
+      background: transparent;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      margin-bottom: -1px;
+    }
+
+    .tab-btn.active {
+      border-color: var(--border-strong);
+      border-bottom: 1px solid var(--bg);
+      background: var(--bg);
+      color: var(--fg);
+    }
+
+    .tab-panel {
+      display: none;
+      padding-top: 12px;
+    }
+
+    .tab-panel.active {
+      display: block;
+    }
+
+    pre.output-box {
+      margin: 0;
+      padding: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 460px;
+      overflow: auto;
+    }
+
+    /* データテーブル */
+    .table-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+
+    .table-toolbar input[type="text"] {
+      max-width: 280px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+
+    .table-note {
+      font-size: 12px;
+      color: var(--fg-muted);
+      font-family: var(--font-mono);
+    }
+
+    .table-scroll {
+      border: 1px solid var(--border);
+      max-height: 440px;
+      overflow: auto;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    table.data-table th,
+    table.data-table td {
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      padding: 5px 8px;
+      text-align: left;
+      white-space: nowrap;
+      max-width: 360px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    table.data-table th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-strong);
+      font-weight: 700;
+      z-index: 1;
+    }
+
+    table.data-table tr:hover td {
+      background: var(--bg-hover);
+    }
+
+    table.data-table td.cell-highlight {
+      font-weight: 700;
+      text-decoration: underline;
+    }
+
+    .download-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .download-bar span {
+      color: var(--fg-muted);
+      font-weight: 600;
+    }
+
+    .download-bar a {
+      color: var(--fg);
+      text-decoration: none;
+      border: 1px solid var(--border-strong);
+      padding: 3px 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .download-bar a:hover {
+      background: var(--fg);
+      color: var(--bg);
+    }
+
+    .empty-note {
+      color: var(--fg-muted);
+      font-size: 13px;
+      padding: 16px;
+      border: 1px dashed var(--border);
+      text-align: center;
+    }
+
+    .error-banner {
+      display: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      padding: 8px 12px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-group">
+      <h1>VDM-PP Random Search</h1>
+      <p>Java_RandomSearch / VDMJ-based Invariant Verification Interface (No SMT Solver)</p>
+    </div>
+    <div class="status-bar">
+      <span id="elapsedDisplay">Elapsed: 0.0 s</span>
+      <span id="statusBadge" class="badge">IDLE</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- 左ペイン: 設定およびモデル表示 -->
+    <div class="pane-left">
+      <section>
+        <h2>Configuration</h2>
+        <div style="margin-bottom: 12px;">
+          <label for="modelSelect">VDM-PP Model File</label>
+          <select id="modelSelect"></select>
+        </div>
+
+        <div class="param-grid">
+          <div>
+            <label for="maxDepth">Max Depth</label>
+            <input type="number" id="maxDepth" value="10" min="1" max="1000">
+            <div class="param-hint">1試行あたりの最大ステップ数</div>
+          </div>
+          <div>
+            <label for="maxRuns">Max Runs</label>
+            <input type="number" id="maxRuns" value="100" min="1" max="100000">
+            <div class="param-hint">最大試行回数</div>
+          </div>
+          <div>
+            <label for="stagnantThreshold">Stagnant Threshold</label>
+            <input type="number" id="stagnantThreshold" value="200" min="0" max="100000">
+            <div class="param-hint">連続未更新ステップ上限</div>
+          </div>
+          <div>
+            <label for="timeoutSec">Timeout (sec)</label>
+            <input type="number" id="timeoutSec" value="30" min="0" max="3600">
+            <div class="param-hint">0 で時間無制限</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="button-row">
+        <button id="runBtn" class="primary">Run Search</button>
+        <button id="stopBtn" disabled>Stop</button>
+      </div>
+
+      <div id="errorBanner" class="error-banner"></div>
+
+      <section class="editor-section">
+        <h2>
+          <span>Model Source</span>
+          <button id="resetModelBtn" class="btn-small" type="button">Reset</button>
+        </h2>
+        <div class="editor-meta">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="useCustomCode">
+            <span>編集中のコードで実行する</span>
+          </label>
+          <span id="lineCount" style="font-family: var(--font-mono); color: var(--fg-muted);">0 lines</span>
+        </div>
+        <textarea id="modelEditor" spellcheck="false" placeholder="モデルを読み込み中..."></textarea>
+      </section>
+    </div>
+
+    <!-- 右ペイン: 検証結果 -->
+    <div class="pane-right">
+      <section>
+        <h2>
+          <span>Verification Summary</span>
+          <span id="verdictBadge" class="badge">NO DATA</span>
+        </h2>
+        <table class="summary-table">
+          <tbody>
+            <tr>
+              <th>Target Model</th>
+              <td id="sumFile">-</td>
+            </tr>
+            <tr>
+              <th>Total Transition Steps</th>
+              <td id="sumSteps">-</td>
+            </tr>
+            <tr>
+              <th>Invariant Violations</th>
+              <td id="sumViolations">-</td>
+            </tr>
+            <tr>
+              <th>Search Depth</th>
+              <td id="sumDepth">-</td>
+            </tr>
+            <tr>
+              <th>Execution Time</th>
+              <td id="sumTime">-</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section style="display: flex; flex-direction: column; flex: 1;">
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="trace">Counterexample Trace</button>
+          <button class="tab-btn" data-tab="transitions">Transition Log</button>
+          <button class="tab-btn" data-tab="variables">Variable History</button>
+          <button class="tab-btn" data-tab="console">Console Output</button>
+        </div>
+
+        <!-- タブ 1: 反例トレース -->
+        <div id="tab-trace" class="tab-panel active">
+          <div id="traceEmpty" class="empty-note">不変条件違反の再現トレースはありません（未実行または違反なし）。</div>
+          <pre id="traceOutput" class="output-box" style="display: none;"></pre>
+        </div>
+
+        <!-- タブ 2: 遷移ログ -->
+        <div id="tab-transitions" class="tab-panel">
+          <div class="table-toolbar">
+            <input type="text" id="transitionFilter" placeholder="操作名・結果で絞り込み...">
+            <span id="transitionNote" class="table-note">0 rows</span>
+          </div>
+          <div id="transitionEmpty" class="empty-note">遷移ログがありません。</div>
+          <div id="transitionWrap" class="table-scroll" style="display: none;">
+            <table id="transitionTable" class="data-table"></table>
+          </div>
+        </div>
+
+        <!-- タブ 3: 変数履歴 -->
+        <div id="tab-variables" class="tab-panel">
+          <div class="table-toolbar">
+            <input type="text" id="variableFilter" placeholder="ステップ・操作名・値で絞り込み...">
+            <span id="variableNote" class="table-note">0 rows</span>
+          </div>
+          <div id="variableEmpty" class="empty-note">状態変数履歴がありません。</div>
+          <div id="variableWrap" class="table-scroll" style="display: none;">
+            <table id="variableTable" class="data-table"></table>
+          </div>
+        </div>
+
+        <!-- タブ 4: コンソール出力 -->
+        <div id="tab-console" class="tab-panel">
+          <pre id="consoleOutput" class="output-box">(出力なし)</pre>
+        </div>
+      </section>
+
+      <div class="download-bar">
+        <span>Export:</span>
+        <a href="/api/download?file=statistics_summary.txt" download>statistics_summary.txt</a>
+        <a href="/api/download?file=found_trace.txt" download>found_trace.txt</a>
+        <a href="/api/download?file=transition_log.csv" download>transition_log.csv</a>
+        <a href="/api/download?file=variable_history.csv" download>variable_history.csv</a>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // DOM 要素の参照
+    const modelSelect = document.getElementById('modelSelect');
+    const modelEditor = document.getElementById('modelEditor');
+    const useCustomCode = document.getElementById('useCustomCode');
+    const resetModelBtn = document.getElementById('resetModelBtn');
+    const lineCountEl = document.getElementById('lineCount');
+    const runBtn = document.getElementById('runBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const statusBadge = document.getElementById('statusBadge');
+    const elapsedDisplay = document.getElementById('elapsedDisplay');
+    const errorBanner = document.getElementById('errorBanner');
+    const verdictBadge = document.getElementById('verdictBadge');
+
+    let originalModelText = '';
+    let pollTimer = null;
+    let lastTransitionRows = [];
+    let lastTransitionHeaders = [];
+    let lastVariableRows = [];
+    let lastVariableHeaders = [];
+
+    // タブ切り替え設定
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    function showError(msg) {
+      if (!msg) {
+        errorBanner.style.display = 'none';
+        errorBanner.textContent = '';
+      } else {
+        errorBanner.style.display = 'block';
+        errorBanner.textContent = '[Error] ' + msg;
+      }
+    }
+
+    function updateLineCount() {
+      const lines = modelEditor.value ? modelEditor.value.split('\n').length : 0;
+      lineCountEl.textContent = lines + ' lines';
+    }
+
+    // モデル一覧を取得してセレクトボックスへ反映
+    async function loadModels() {
+      try {
+        const res = await fetch('/api/models');
+        const data = await res.json();
+        modelSelect.innerHTML = '';
+        (data.models || []).forEach(path => {
+          const opt = document.createElement('option');
+          opt.value = path;
+          opt.textContent = path;
+          modelSelect.appendChild(opt);
+        });
+        if (modelSelect.options.length > 0) {
+          await loadModelContent(modelSelect.value);
+        }
+      } catch (e) {
+        showError('モデル一覧の取得に失敗しました: ' + e.message);
+      }
+    }
+
+    // 選択されたモデルのソースコードを読み込み
+    async function loadModelContent(path) {
+      try {
+        const res = await fetch('/api/model?path=' + encodeURIComponent(path));
+        const data = await res.json();
+        if (data.error) {
+          showError(data.error);
+          return;
+        }
+        originalModelText = data.content || '';
+        modelEditor.value = originalModelText;
+        useCustomCode.checked = false;
+        updateLineCount();
+      } catch (e) {
+        showError('モデルの読み込みに失敗しました: ' + e.message);
+      }
+    }
+
+    modelSelect.addEventListener('change', () => loadModelContent(modelSelect.value));
+
+    modelEditor.addEventListener('input', () => {
+      updateLineCount();
+      useCustomCode.checked = (modelEditor.value !== originalModelText);
+    });
+
+    resetModelBtn.addEventListener('click', () => {
+      modelEditor.value = originalModelText;
+      useCustomCode.checked = false;
+      updateLineCount();
+    });
+
+    // 探索実行
+    runBtn.addEventListener('click', async () => {
+      showError('');
+      const params = new URLSearchParams();
+      params.set('modelPath', modelSelect.value);
+      params.set('maxDepth', document.getElementById('maxDepth').value || '10');
+      params.set('maxRuns', document.getElementById('maxRuns').value || '100');
+      params.set('stagnantThreshold', document.getElementById('stagnantThreshold').value || '200');
+      params.set('timeoutSec', document.getElementById('timeoutSec').value || '0');
+      params.set('useCustom', useCustomCode.checked ? 'true' : 'false');
+      if (useCustomCode.checked) {
+        params.set('customCode', modelEditor.value);
+      }
+
+      try {
+        const res = await fetch('/api/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: params.toString()
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showError(data.error || '実行開始に失敗しました');
+          return;
+        }
+        // 実行中はコンソールタブへ自動切り替えして進捗を見やすくする
+        document.querySelector('.tab-btn[data-tab="console"]').click();
+        startPolling();
+      } catch (e) {
+        showError('サーバー通信エラー: ' + e.message);
+      }
+    });
+
+    // 探索中断
+    stopBtn.addEventListener('click', async () => {
+      try {
+        await fetch('/api/stop', { method: 'POST' });
+      } catch (e) {
+        showError('中断リクエストに失敗しました: ' + e.message);
+      }
+    });
+
+    // ステータス取得および画面更新
+    async function pollStatus(isInitial = false) {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+
+        const isRunning = !!data.running;
+        runBtn.disabled = isRunning;
+        stopBtn.disabled = !isRunning;
+
+        elapsedDisplay.textContent = 'Elapsed: ' + ((data.elapsedMs || 0) / 1000).toFixed(1) + ' s';
+
+        if (isRunning) {
+          statusBadge.textContent = 'RUNNING';
+          statusBadge.className = 'badge badge-inverted';
+        } else if (data.exitCode !== null && data.exitCode !== undefined) {
+          statusBadge.textContent = data.exitCode === 0 ? 'COMPLETED' : 'STOPPED (' + data.exitCode + ')';
+          statusBadge.className = 'badge';
+        } else {
+          statusBadge.textContent = 'IDLE';
+          statusBadge.className = 'badge';
+        }
+
+        const consoleEl = document.getElementById('consoleOutput');
+        consoleEl.textContent = data.consoleLog || '(出力なし)';
+        if (isRunning) {
+          consoleEl.scrollTop = consoleEl.scrollHeight;
+        }
+
+        if (!isRunning) {
+          stopPolling();
+          renderSummary(data.summary || '', data.foundTrace || '');
+          renderTrace(data.foundTrace || '');
+          renderCsvData('transition', data.transitionLog);
+          renderCsvData('variable', data.variableHistory);
+
+          // 完了時に違反があれば自動的に Trace タブを表示
+          if (!isInitial && (data.foundTrace || '').trim().length > 0) {
+            document.querySelector('.tab-btn[data-tab="trace"]').click();
+          }
+        }
+      } catch (e) {
+        stopPolling();
+        showError('ステータス取得エラー: ' + e.message);
+      }
+    }
+
+    function startPolling() {
+      stopPolling();
+      pollStatus(false);
+      pollTimer = setInterval(() => pollStatus(false), 600);
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    // サマリーテキスト（statistics_summary.txt）をパースして表に反映
+    function renderSummary(summaryText, traceText) {
+      const extract = (label) => {
+        const re = new RegExp('^' + label + '\\s*:\\s*(.+)$', 'm');
+        const m = summaryText.match(re);
+        return m ? m[1].trim() : '-';
+      };
+
+      if (!summaryText.trim()) {
+        document.getElementById('sumFile').textContent = '-';
+        document.getElementById('sumSteps').textContent = '-';
+        document.getElementById('sumViolations').textContent = '-';
+        document.getElementById('sumDepth').textContent = '-';
+        document.getElementById('sumTime').textContent = '-';
+        verdictBadge.textContent = 'NO DATA';
+        verdictBadge.className = 'badge';
+        return;
+      }
+
+      const violations = extract('不変条件違反検出数');
+      document.getElementById('sumFile').textContent = extract('実行したファイル');
+      document.getElementById('sumSteps').textContent = extract('総遷移ステップ数');
+      document.getElementById('sumViolations').textContent = violations;
+      document.getElementById('sumDepth').textContent = extract('探索の深さ');
+      document.getElementById('sumTime').textContent = extract('探索時間');
+
+      const vCount = parseInt(violations, 10);
+      if ((!isNaN(vCount) && vCount > 0) || traceText.trim().length > 0) {
+        verdictBadge.textContent = 'VIOLATION DETECTED';
+        verdictBadge.className = 'badge badge-inverted';
+      } else {
+        verdictBadge.textContent = 'NO VIOLATION';
+        verdictBadge.className = 'badge';
+      }
+    }
+
+    // 反例トレースの表示
+    function renderTrace(traceText) {
+      const emptyEl = document.getElementById('traceEmpty');
+      const outEl = document.getElementById('traceOutput');
+      if (traceText && traceText.trim().length > 0) {
+        emptyEl.style.display = 'none';
+        outEl.style.display = 'block';
+        outEl.textContent = traceText;
+      } else {
+        emptyEl.style.display = 'block';
+        outEl.style.display = 'none';
+        outEl.textContent = '';
+      }
+    }
+
+    // ダブルクォート対応の簡易 CSV パーサー
+    function parseCsv(text) {
+      if (!text || !text.trim()) return { headers: [], rows: [] };
+      const lines = text.split(/\r?\n/).filter(l => l.length > 0);
+      const parseLine = (line) => {
+        const result = [];
+        let cur = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (inQuotes) {
+            if (ch === '"' && line[i + 1] === '"') {
+              cur += '"';
+              i++;
+            } else if (ch === '"') {
+              inQuotes = false;
+            } else {
+              cur += ch;
+            }
+          } else {
+            if (ch === '"') {
+              inQuotes = true;
+            } else if (ch === ',') {
+              result.push(cur);
+              cur = '';
+            } else {
+              cur += ch;
+            }
+          }
+        }
+        result.push(cur);
+        return result;
+      };
+
+      const headers = parseLine(lines[0]);
+      const rows = lines.slice(1).map(parseLine);
+      return { headers, rows };
+    }
+
+    function renderCsvData(kind, previewObj) {
+      const csvText = previewObj ? previewObj.csv : '';
+      const totalRows = previewObj ? previewObj.totalRows : 0;
+      const truncated = previewObj ? previewObj.truncated : false;
+      const parsed = parseCsv(csvText);
+
+      if (kind === 'transition') {
+        lastTransitionHeaders = parsed.headers;
+        lastTransitionRows = parsed.rows;
+        document.getElementById('transitionNote').textContent =
+          truncated ? `Showing first ${parsed.rows.length} of ${totalRows} rows` : `${totalRows} rows`;
+        drawTable('transition', lastTransitionHeaders, lastTransitionRows, document.getElementById('transitionFilter').value);
+      } else {
+        lastVariableHeaders = parsed.headers;
+        lastVariableRows = parsed.rows;
+        document.getElementById('variableNote').textContent =
+          truncated ? `Showing first ${parsed.rows.length} of ${totalRows} rows` : `${totalRows} rows`;
+        drawTable('variable', lastVariableHeaders, lastVariableRows, document.getElementById('variableFilter').value);
+      }
+    }
+
+    function drawTable(kind, headers, rows, filterText) {
+      const emptyEl = document.getElementById(kind + 'Empty');
+      const wrapEl = document.getElementById(kind + 'Wrap');
+      const tableEl = document.getElementById(kind + 'Table');
+
+      if (!headers.length || !rows.length) {
+        emptyEl.style.display = 'block';
+        wrapEl.style.display = 'none';
+        tableEl.innerHTML = '';
+        return;
+      }
+
+      const q = (filterText || '').trim().toLowerCase();
+      const filtered = q
+        ? rows.filter(r => r.some(cell => cell.toLowerCase().includes(q)))
+        : rows;
+
+      emptyEl.style.display = 'none';
+      wrapEl.style.display = 'block';
+
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      headers.forEach(h => {
+        const th = document.createElement('th');
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+
+      const tbody = document.createElement('tbody');
+      filtered.forEach(row => {
+        const tr = document.createElement('tr');
+        for (let i = 0; i < headers.length; i++) {
+          const td = document.createElement('td');
+          const val = row[i] !== undefined ? row[i] : '';
+          td.textContent = val;
+          td.title = val;
+          if (val.toLowerCase().includes('violation') || val.toLowerCase().includes('error')) {
+            td.className = 'cell-highlight';
+          }
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      });
+
+      tableEl.innerHTML = '';
+      tableEl.appendChild(thead);
+      tableEl.appendChild(tbody);
+    }
+
+    document.getElementById('transitionFilter').addEventListener('input', (e) => {
+      drawTable('transition', lastTransitionHeaders, lastTransitionRows, e.target.value);
+    });
+
+    document.getElementById('variableFilter').addEventListener('input', (e) => {
+      drawTable('variable', lastVariableHeaders, lastVariableRows, e.target.value);
+    });
+
+    // 初期化
+    loadModels();
+    pollStatus(true);
+  </script>
+</body>
+</html>
